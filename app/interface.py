@@ -7,6 +7,7 @@ import plotly.express as px
 from html import escape
 from statsbombpy import sb
 from app.dados import carregar_partida
+from app.agente import responder_pergunta
 
 from app.estatisticas import (
     eventos_principais,
@@ -207,7 +208,7 @@ def formatar_texto(texto):
         )
 
     texto = re.sub(
-        r"(?<=\d)[–—‑-](?=\d)",
+        r"(?<=\d)[\u2010-\u2015-](?=\d)",
         " x ",
         texto
     )
@@ -240,8 +241,22 @@ def carregar_dados(match_id):
 
 
 # ==================================================
-# 4. BARRA LATERAL
+# 4. SELEÇÃO DA PARTIDA
 # ==================================================
+
+@st.cache_data(ttl=86400)
+def listar_partidas_copa():
+
+    partidas = sb.matches(
+        competition_id=43,
+        season_id=106
+    )
+
+    return partidas.sort_values(
+        "match_date",
+        ascending=False
+    ).reset_index(drop=True)
+
 
 if "partida_atual" not in st.session_state:
     st.session_state["partida_atual"] = 3869685
@@ -250,26 +265,111 @@ if "textos" not in st.session_state:
     st.session_state["textos"] = {}
 
 
+# Recupera as partidas disponíveis da Copa de 2022.
+
+partidas_copa = {}
+
+try:
+
+    lista_partidas = listar_partidas_copa()
+
+    for _, partida in lista_partidas.iterrows():
+
+        identificador = int(partida["match_id"])
+
+        equipe_a = traduzir_equipe(
+            partida["home_team"]
+        )
+
+        equipe_b = traduzir_equipe(
+            partida["away_team"]
+        )
+
+        data = pd.to_datetime(
+            partida["match_date"]
+        ).strftime("%d/%m/%Y")
+
+        partidas_copa[identificador] = (
+            f"{equipe_a} x {equipe_b} ({data})"
+        )
+
+except Exception as erro:
+
+    print(erro)
+
+
+# Barra lateral
+
 with st.sidebar:
 
     st.header("Seleção da partida")
 
+    if partidas_copa:
+
+        modo = st.radio(
+            "Forma de seleção",
+            [
+                "Copa do Mundo de 2022",
+                "Consulta por identificador"
+            ]
+        )
+
+    else:
+
+        st.warning(
+            "A lista de partidas está indisponível. "
+            "Utilize a consulta por identificador."
+        )
+
+        modo = "Consulta por identificador"
+
     with st.form("selecionar_partida"):
 
-        match_id = st.number_input(
-            "Identificador da partida",
-            min_value=1,
-            value=st.session_state["partida_atual"],
-            step=1
-        )
+        if modo == "Copa do Mundo de 2022":
+
+            opcoes = list(partidas_copa)
+
+            atual = st.session_state["partida_atual"]
+
+            indice = (
+                opcoes.index(atual)
+                if atual in opcoes else 0
+            )
+
+            match_id = st.selectbox(
+                "Partida",
+                options=opcoes,
+                index=indice,
+                format_func=lambda x: partidas_copa[x]
+            )
+
+            st.caption(
+                f"Identificador: {match_id}"
+            )
+
+        else:
+
+            match_id = st.number_input(
+                "Identificador da partida",
+                min_value=1,
+                value=st.session_state["partida_atual"],
+                step=1
+            )
 
         carregar = st.form_submit_button(
             "Carregar partida",
             width="stretch"
         )
 
+    if partidas_copa:
+
+        st.caption(
+            f"{len(partidas_copa)} partidas disponíveis "
+            "da Copa do Mundo de 2022."
+        )
+
     st.markdown(
-        "[Consultar partidas disponíveis]"
+        "[Fonte dos dados]"
         "(https://github.com/statsbomb/open-data)"
     )
 
@@ -277,7 +377,7 @@ with st.sidebar:
 
     st.caption("Amanda Amazonas Mesquita")
     st.caption("Instituto Infnet")
-    st.caption("Assessment DR3")
+    st.caption("AT DR3")
 
 
 if carregar:
@@ -302,7 +402,7 @@ except Exception as erro:
 
     st.error(
         "Não foi possível carregar a partida. "
-        "Confira o identificador informado."
+        "Confira se os dados estão disponíveis."
     )
 
     st.stop()
@@ -312,6 +412,9 @@ if estatisticas.empty:
 
     st.warning("Nenhum jogador encontrado.")
     st.stop()
+
+
+
 
 
 # ==================================================
@@ -338,8 +441,13 @@ for _, linha in principais.iterrows():
 
 if match_id == 3869685:
 
+    identificacao = "Final da Copa do Mundo de 2022 | 18/12/2022"
+
+elif match_id in partidas_copa:
+
     identificacao = (
-        "Final da Copa do Mundo de 2022 | 18/12/2022"
+        "Copa do Mundo de 2022 | "
+        + partidas_copa[match_id]
     )
 
 else:
@@ -473,11 +581,12 @@ CONFIG_GRAFICOS = {
 # 8. NAVEGAÇÃO
 # ==================================================
 
-aba_eventos, aba_perfil, aba_comparacao, aba_ia = st.tabs([
+aba_eventos, aba_perfil, aba_comparacao, aba_ia, aba_assistente = st.tabs([
     "Eventos da partida",
     "Perfil dos jogadores",
     "Comparação de desempenho",
-    "Resumo e narração"
+    "Resumo e narração",
+    "Assistente de análise"
 ])
 
 
@@ -823,6 +932,121 @@ with aba_ia:
         "podem apresentar imprecisões."
     )
 
+
+# ==================================================
+# ASSISTENTE DE ANÁLISE COM REACT
+# ==================================================
+
+with aba_assistente:
+
+    st.subheader("Assistente de análise")
+
+    st.write(
+        "Faça perguntas sobre os acontecimentos "
+        "e as estatísticas da partida selecionada."
+    )
+
+    exemplos = [
+        "Digite sua própria pergunta",
+        "Quem deu mais passes na partida?",
+        "Qual jogador teve mais finalizações no primeiro tempo?",
+        "Quais jogadores receberam cartões?",
+        "Compare Messi e Mbappé."
+    ]
+
+    exemplo = st.selectbox(
+        "Sugestões de perguntas",
+        exemplos,
+        key=f"exemplo_{match_id}"
+    )
+
+    with st.form(f"formulario_agente_{match_id}"):
+
+        pergunta = st.text_area(
+            "Sua pergunta",
+            value=(
+                "" if exemplo == exemplos[0]
+                else exemplo
+            ),
+            key=f"pergunta_{match_id}_{exemplos.index(exemplo)}",
+            height=100
+        )
+
+        enviar = st.form_submit_button(
+            "Consultar dados"
+        )
+
+    chave_agente = (match_id, "assistente")
+
+    if enviar:
+
+        if not pergunta.strip():
+
+            st.warning("Digite uma pergunta.")
+
+        else:
+
+            st.session_state["textos"].pop(
+                chave_agente, None
+            )
+
+            try:
+
+                with st.spinner("Analisando os dados..."):
+
+                    resposta, ferramentas = responder_pergunta(
+                        pergunta,
+                        eventos,
+                        estatisticas
+                    )
+
+                    st.session_state["textos"][chave_agente] = {
+                        "pergunta": pergunta,
+                        "resposta": formatar_texto(resposta),
+                        "ferramentas": ferramentas
+                    }
+
+            except Exception as erro:
+
+                print(erro)
+
+                st.error(
+                    "Não foi possível concluir a análise."
+                )
+
+    if chave_agente in st.session_state["textos"]:
+
+        resultado = st.session_state["textos"][chave_agente]
+
+        with st.container(border=True):
+
+            st.markdown("**Pergunta**")
+            st.write(resultado["pergunta"])
+
+            st.markdown("**Resposta**")
+            st.write(resultado["resposta"])
+
+        with st.expander("Ferramentas utilizadas"):
+
+            rotulos = {
+                "consultar_eventos": "Consulta de eventos",
+                "classificar_jogadores": "Classificação de jogadores",
+                "comparar_jogadores": "Comparação de jogadores"
+            }
+
+            for ferramenta in resultado["ferramentas"]:
+
+                st.write(
+                    rotulos.get(
+                        ferramenta,
+                        "Consulta de dados"
+                    )
+                )
+
+    st.caption(
+        "As respostas são elaboradas com LangChain "
+        "e um agente ReAct a partir dos dados da partida."
+    )
 
 # ==================================================
 # 13. RODAPÉ
